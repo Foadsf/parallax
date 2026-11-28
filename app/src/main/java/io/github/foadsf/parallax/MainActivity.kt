@@ -111,6 +111,9 @@ class MainActivity : ComponentActivity() {
     private var preview by mutableStateOf<ImageBitmap?>(null)
     private var live by mutableStateOf(LiveState())
     private var torch by mutableStateOf(TorchMode.AUTO)
+    private var captureOnly by mutableStateOf(false)
+    private var stoppingCapture by mutableStateOf(false)
+    private var exportingScans by mutableStateOf(emptySet<String>())
     private var controller: CaptureController? = null
 
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -220,16 +223,34 @@ class MainActivity : ComponentActivity() {
         go(Screen.Processing(scan))
     }
 
+    private fun exportPhotos(scan: Scan) {
+        if (scan.name in exportingScans) return
+        exportingScans += scan.name
+        lifecycleScope.launch {
+            try {
+                val name = withContext(Dispatchers.IO) {
+                    runCatching { Exporter.savePhotosToDownloads(this@MainActivity, scan) }.getOrNull()
+                }
+                val message = name?.let { "Saved to Downloads: $it" } ?: "Could not export photos"
+                Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            } finally {
+                exportingScans -= scan.name
+            }
+        }
+    }
+
     // ---- Capture ----------------------------------------------------------------------------
 
     @Composable
     private fun CaptureScreen() {
         if (!hasCamera) {
-            Centered("Parallax needs the camera to scan.", "Allow camera") { permission.launch(Manifest.permission.CAMERA) }
+            CaptureUnavailable("Parallax needs the camera to scan.", "Allow camera") {
+                permission.launch(Manifest.permission.CAMERA)
+            }
             return
         }
         if (modes.isEmpty()) {
-            Centered("No rear camera found.", null) {}
+            CaptureUnavailable("No rear camera found.", null) {}
             return
         }
         val view = LocalView.current
@@ -288,16 +309,33 @@ class MainActivity : ComponentActivity() {
                 color = if (live.hint.startsWith("Too dark") || live.hint.startsWith("Slow down") || live.hint.startsWith("Hold steady") ||
                     live.hint.startsWith("Glare")) Warn else Muted,
                 fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
-            // Bottom: scans, shutter, spacer.
+            Row(Modifier.align(Alignment.CenterHorizontally).padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val canSwitch = !live.scanning && !stoppingCapture
+                Chip("Reconstruct", !captureOnly, canSwitch) { captureOnly = false }
+                Chip("Capture only", captureOnly, canSwitch) { captureOnly = true }
+            }
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, bottom = 20.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
-                RoundButton(onClick = { if (!live.scanning) go(Screen.Scans) }) { GlyphIcon(Glyph.Stack, Ink) }
-                Shutter(live.scanning, live.progress) {
+                RoundButton(onClick = { if (!live.scanning && !stoppingCapture) go(Screen.Scans) }) { GlyphIcon(Glyph.Stack, Ink) }
+                Shutter(live.scanning, live.progress, enabled = !stoppingCapture) {
                     val c = controller ?: return@Shutter
-                    if (!live.scanning) c.startScan()
-                    else c.stopScan { scan ->
-                        if (scan == null) Toast.makeText(this@MainActivity, "Too few keyframes; move further around the object", Toast.LENGTH_LONG).show()
-                        else process(scan)
+                    if (!live.scanning) {
+                        c.startScan(captureOnly)
+                    } else {
+                        stoppingCapture = true
+                        c.stopScan { scan, photosOnly ->
+                            stoppingCapture = false
+                            when {
+                                scan == null -> Toast.makeText(this@MainActivity,
+                                    "Too few keyframes; move further around the object", Toast.LENGTH_LONG).show()
+                                photosOnly -> {
+                                    go(Screen.Scans)
+                                    exportPhotos(scan)
+                                }
+                                else -> process(scan)
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.size(52.dp))
@@ -339,9 +377,9 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Shutter(scanning: Boolean, progress: Float, onClick: () -> Unit) {
+    private fun Shutter(scanning: Boolean, progress: Float, enabled: Boolean, onClick: () -> Unit) {
         val p by animateFloatAsState(if (scanning) progress else 0f, label = "progress")
-        Box(Modifier.size(84.dp).clip(CircleShape).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(84.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val w = 4.dp.toPx()
                 drawCircle(Color.White.copy(alpha = 0.25f), size.minDimension / 2 - w / 2, style = Stroke(w))
@@ -548,6 +586,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ScanRow(s: Scan, job: Job, refreshTick: Int, onDelete: () -> Unit, onRename: () -> Unit) {
         val isRunning = (job as? Job.Running)?.scan?.dir == s.dir
+        val isExporting = s.name in exportingScans
         val thumb by produceState<ImageBitmap?>(null, s.name) {
             value = withContext(Dispatchers.IO) {
                 val rot = runCatching { JSONObject(s.meta.readText()).getJSONArray("cameras").getJSONObject(0).optInt("sensorOrientation", 90) }.getOrDefault(90)
@@ -565,7 +604,7 @@ class MainActivity : ComponentActivity() {
         val bytes by produceState(-1L, s.name, isRunning, refreshTick) { value = withContext(Dispatchers.IO) { s.sizeBytes() } }
         var menu by remember { mutableStateOf(false) }
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel)
-            .clickable {
+            .clickable(enabled = !isExporting) {
                 when {
                     isRunning -> go(Screen.Processing(s))
                     report?.optBoolean("ok") == true -> go(Screen.Viewer(s))
@@ -580,6 +619,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.weight(1f)) {
                 Text(title, color = Ink, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val statusText = when {
+                    isExporting -> "Saving photos…"
                     isRunning -> {
                         val r = job as Job.Running
                         "Reconstructing · ${r.stage} ${(r.fraction * 100).toInt()}%"
@@ -587,17 +627,19 @@ class MainActivity : ComponentActivity() {
                     report?.optBoolean("ok") == true -> shortSummary(report)
                     else -> "${s.imageCount()} images · tap to reconstruct"
                 }
-                Text(statusText, color = if (isRunning) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(statusText, color = if (isRunning || isExporting) Accent else Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (bytes >= 0) Text(megabytes(bytes) + if (title != s.name) " · ${s.name}" else "", color = Muted, fontSize = 11.sp)
             }
             Box {
                 RoundButton(onClick = { menu = true }) { GlyphIcon(Glyph.More, Muted, 20.dp) }
                 DropdownMenu(menu, { menu = false }) {
-                    DropdownMenuItem({ Text("Rename") }, { menu = false; onRename() }, enabled = !isRunning)
+                    DropdownMenuItem({ Text("Export photos") }, { menu = false; exportPhotos(s) },
+                        enabled = !isExporting && s.imageCount() > 0)
+                    DropdownMenuItem({ Text("Rename") }, { menu = false; onRename() }, enabled = !isRunning && !isExporting)
                     DropdownMenuItem({ Text(if (report?.optBoolean("ok") == true) "Reconstruct again" else "Reconstruct") },
-                        { menu = false; process(s) }, enabled = !isRunning)
+                        { menu = false; process(s) }, enabled = !isRunning && !isExporting)
                     DropdownMenuItem({ Text("Delete", color = Stop) }, { menu = false; onDelete() },
-                        enabled = !isRunning)
+                        enabled = !isRunning && !isExporting)
                 }
             }
         }
@@ -662,7 +704,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Centered(message: String, action: String?, onAction: () -> Unit) {
+    private fun CaptureUnavailable(message: String, action: String?, onAction: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             Text(message, color = Ink, fontSize = 16.sp, textAlign = TextAlign.Center)
@@ -670,6 +712,7 @@ class MainActivity : ComponentActivity() {
                 Spacer(Modifier.height(16.dp))
                 TextButton(onClick = onAction) { Text(action, color = Accent) }
             }
+            TextButton(onClick = { go(Screen.Scans) }) { Text("Scans", color = Accent) }
         }
     }
 
