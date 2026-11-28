@@ -116,6 +116,7 @@ object Exporter {
             }.getOrNull() ?: name
         } catch (e: Exception) {
             runCatching { resolver.delete(uri, null, null) }
+            Log.w("Parallax", "Could not save $name to Downloads", e)
             null
         }
     }
