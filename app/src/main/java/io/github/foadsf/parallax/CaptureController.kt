@@ -266,6 +266,7 @@ class CaptureController(
     private var iso = 0
     private var focusDiopters = 0f
     private var scanning = false
+    private var captureOnly = false
     private var scan: Scan? = null
     private val cameras = mutableListOf<ScanCamera>()
     private val images = mutableListOf<ScanImage>()
@@ -322,10 +323,11 @@ class CaptureController(
     }
 
     /** Starts a new scan. */
-    fun startScan() = handler?.post {
+    fun startScan(photosOnly: Boolean) = handler?.post {
         if (scanning || session == null) return@post
         val s = ScanStore.create(context)
         scan = s
+        captureOnly = photosOnly
         images.clear()
         keyframes = 0
         NativeCore.trackerReset()
@@ -343,11 +345,12 @@ class CaptureController(
         publish("Focusing…")
     }
 
-    /** Stops the scan and returns it (null if nothing was captured) on the main thread. */
-    fun stopScan(done: (Scan?) -> Unit) = handler?.post {
+    /** Stops the scan and returns the result and its capture mode on the main thread. */
+    fun stopScan(done: (Scan?, Boolean) -> Unit) = handler?.post {
+        val photosOnly = captureOnly
         val s = finishScan()
         keyframes = 0
-        main.post { done(s) }
+        main.post { done(s, photosOnly) }
     }
 
     private fun finishScan(): Scan? {
@@ -361,7 +364,8 @@ class CaptureController(
         // Wait for queued keyframes: reconstruction must see every file.
         runCatching { writer.submit { s?.write(cameras, snapshot) }.get() }
         publish("")
-        return s?.takeIf { images.size >= 3 } ?: run { s?.dir?.deleteRecursively(); null }
+        return s?.takeIf { if (captureOnly) it.imageCount() > 0 else images.size >= 3 }
+            ?: run { s?.dir?.deleteRecursively(); null }
     }
 
     // ---- Camera setup ---------------------------------------------------------------------
@@ -373,9 +377,9 @@ class CaptureController(
         size = if (secondary != null) CameraProbe.chooseSize(m.primary, secondary) else CameraProbe.chooseSize(m.primary)
         cameras.clear()
         cameras += ScanCamera(0, m.label, m.primary.openId, m.primary.physicalId, m.primary.sensorOrientation,
-            CameraProbe.intrinsics(m.primary, size), m.primary.position)
+            CameraProbe.intrinsics(m.primary, size), m.primary.position, m.primary.focalMm)
         if (secondary != null) cameras += ScanCamera(1, m.label, secondary.openId, secondary.physicalId,
-            secondary.sensorOrientation, CameraProbe.intrinsics(secondary, size), secondary.position)
+            secondary.sensorOrientation, CameraProbe.intrinsics(secondary, size), secondary.position, secondary.focalMm)
         primaryReader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4).apply {
             setOnImageAvailableListener({ onPrimary(it) }, handler)
         }

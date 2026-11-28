@@ -12,6 +12,7 @@ import java.util.Locale
 data class ScanCamera(
     val index: Int, val label: String, val cameraId: String, val physicalId: String?,
     val sensorOrientation: Int, val intr: Intrinsics, val position: FloatArray?,
+    val focalMm: Float? = null,
 )
 
 data class ScanImage(
@@ -75,6 +76,7 @@ class Scan(val dir: File) {
                 put("k1", c.intr.k1); put("k2", c.intr.k2); put("p1", c.intr.p1); put("p2", c.intr.p2); put("k3", c.intr.k3)
                 put("calibrated", c.intr.calibrated)
                 put("lensPosition", c.position?.let { p -> JSONArray().apply { p.forEach { put(it.toDouble()) } } } ?: JSONObject.NULL)
+                c.focalMm?.let { put("focalMm", it.toDouble()) }
             })
         })
         o.put("images", JSONArray().apply {
@@ -108,7 +110,7 @@ class Scan(val dir: File) {
                     Intrinsics(c.getInt("width"), c.getInt("height"), c.getDouble("fx"), c.getDouble("fy"),
                         c.getDouble("cx"), c.getDouble("cy"), c.getDouble("k1"), c.getDouble("k2"),
                         c.getDouble("p1"), c.getDouble("p2"), c.getDouble("k3"), c.getBoolean("calibrated")),
-                    pos,
+                    pos, c.optDouble("focalMm").takeIf { it.isFinite() && it > 0 }?.toFloat(),
                 )
             }
         }

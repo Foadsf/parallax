@@ -23,6 +23,18 @@ A free Android 3D scanner. Walk slowly around an object; Parallax picks sharp ke
 5. Tap stop. Reconstruction takes from about a minute to several minutes, depending on the phone and the number of keyframes. It runs in a foreground service with a progress notification, so you can switch apps or lock the phone.
 6. In the viewer, drag to orbit, pinch to zoom and drag with two fingers to pan. The buttons on the right change the point size, show or hide the cameras, and recentre the view. The floor grid has 10 cm squares when the model is metric.
 
+## Capture photos for desktop photogrammetry
+
+Select **Capture only** before scanning. Tap stop to save a ZIP with `images/` and `scan.json` to Downloads. To export a previous scan, including one that failed to reconstruct, open **Scans → ⋯ → Export photos**.
+
+The shutter ring fills when the median tracked feature moves about 8% of the image width relative to the last keyframe. Sharpness and focus also gate each keyframe. Use the coverage dial to see which sides you have captured. Walk slowly in a ring at object height, then make another pass from above. Actual overlap also depends on scene depth, framing and camera motion.
+
+Unzip the archive and import the JPEGs in `images/`. Start with `p_*.jpg` from the primary lens. For a two-camera scan, add `s_*.jpg` as a separate camera group if your software supports it. The exported JPEGs carry the phone make and model and available orientation, focal length, 35 mm equivalent, and exposure data. Keep `scan.json` for the camera calibration and capture metadata.
+
+- **COLMAP**. Set the image path to the extracted images, then run feature extraction, matching, and sparse reconstruction. Use separate camera groups for different lenses. [COLMAP workflow](https://colmap.github.io/tutorial.html)
+- **Meshroom**. Drop the JPEGs into the Images panel and click **Start** to reconstruct. [Meshroom workflow](https://alicevision.org/#meshroom)
+- **OpenMVS**. Reconstruct the cameras in COLMAP, undistort the images with `image_undistorter`, and convert that workspace with `InterfaceCOLMAP` before running dense reconstruction. [OpenMVS usage](https://github.com/cdcseacave/openMVS/wiki/Usage)
+
 ## How the hardware is used
 
 | Part | Use |
